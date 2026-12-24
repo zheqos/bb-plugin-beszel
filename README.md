@@ -18,6 +18,9 @@ Native server monitoring dashboard for [BB](https://getbb.app) powered by your s
 | :---: | :---: |
 | ![Beszel host detail view](./screenshots/host-detail-dark.jpg) | ![Beszel table view in light mode](./screenshots/overview-table-light.jpg) |
 
+> [!TIP]
+> **Like the look in the screenshots?** They were captured with the [Claudyan](https://getbb.app/marketplace/claudyan) theme ([GitHub](https://github.com/zheqos/bb-plugin-claudyan)). Beszel uses BB's semantic theme tokens, so it adapts to any BB theme and pairs especially well with Claudyan's calm light & dark palettes (`bb plugin install https://github.com/zheqos/bb-plugin-claudyan`).
+
 ## Highlights
 
 - **Cards & sortable Table views**: Switch between spacious resource cards and a dense sortable table (System, CPU, Memory, Disk, Net, Load / Temp, Updates, Services) with view preference saved locally.

@@ -11,6 +11,10 @@ Inspect every Linux server, VPS, and homelab host tracked by your Beszel Hub dir
 
 This plugin runs no background services, schedules, or server-side polling timers. Requests go through your BB server to Beszel's PocketBase API only when the **Beszel** tab is active, pausing auto-refresh automatically whenever the tab is hidden or closed. Your password stays in BB's server-side secrets store and is never exposed to the browser.
 
+## Appearance
+
+Every card, table row, badge, and chart uses BB's semantic theme tokens and adapts automatically to light and dark modes. The screenshots were captured with the [Claudyan](https://getbb.app/marketplace/claudyan) theme (`bb plugin install https://github.com/zheqos/bb-plugin-claudyan`), which pairs closely with this dashboard's flat surfaces and crisp typography.
+
 ## Requirements
 
 Requires a running self-hosted Beszel Hub (https://beszel.dev) reachable from your BB server and a Beszel user account (a dedicated `readonly` user is recommended). Configure the Hub URL, optional Public URL, email, password, and refresh interval in **Settings -> Plugins -> Beszel**.
