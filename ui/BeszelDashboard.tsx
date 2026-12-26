@@ -1290,9 +1290,9 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
               Connect your Beszel Hub
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-              Configure the Beszel Hub URL, account email, and password in
-              plugin settings. Metrics load strictly on demand while this tab is
-              open.
+              Configure the Beszel Hub URL and either an API token (for OIDC /
+              passwordless hubs) or account email and password in plugin
+              settings. Metrics load strictly on demand while this tab is open.
             </p>
             <Button
               size="sm"

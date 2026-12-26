@@ -9,7 +9,7 @@ Inspect every Linux server, VPS, and homelab host tracked by your Beszel Hub dir
 
 ## How it works
 
-This plugin runs no background services, schedules, or server-side polling timers. Requests go through your BB server to Beszel's PocketBase API only when the **Beszel** tab is active, pausing auto-refresh automatically whenever the tab is hidden or closed. Your password stays in BB's server-side secrets store and is never exposed to the browser.
+This plugin runs no background services, schedules, or server-side polling timers. Requests go through your BB server to Beszel's PocketBase API only when the **Beszel** tab is active, pausing auto-refresh automatically whenever the tab is hidden or closed. Your password or API token stays in BB's server-side secrets store and is never exposed to the browser.
 
 ## Appearance
 
@@ -17,4 +17,4 @@ Every card, table row, badge, and chart uses BB's semantic theme tokens and adap
 
 ## Requirements
 
-Requires a running self-hosted Beszel Hub (https://beszel.dev) reachable from your BB server and a Beszel user account (a dedicated `readonly` user is recommended). Configure the Hub URL, optional Public URL, email, password, and refresh interval in **Settings -> Plugins -> Beszel**.
+Requires a running self-hosted Beszel Hub (https://beszel.dev) reachable from your BB server and a Beszel user account (a dedicated `readonly` user is recommended). Configure the Hub URL, optional Public URL, either an API token (PocketBase impersonate token for OIDC / `DISABLE_PASSWORD_AUTH=true` hubs) or email/password, and refresh interval in **Settings -> Plugins -> Beszel**.

@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   BeszelClient,
   BeszelClientError,
+  normalizeBearerToken,
   normalizeHttpUrl,
   type BeszelClientOptions,
   type BeszelCredentials,
@@ -82,6 +83,11 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
         label: "Beszel account password",
         secret: true,
       },
+      apiToken: {
+        type: "string",
+        label: "Beszel API token (optional — for OIDC / DISABLE_PASSWORD_AUTH)",
+        secret: true,
+      },
       refreshIntervalSeconds: {
         type: "number",
         label: "Auto-refresh interval (seconds, only while panel is open)",
@@ -94,7 +100,8 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
       if (
         next.beszelUrl !== prev.beszelUrl ||
         next.email !== prev.email ||
-        next.password !== prev.password
+        next.password !== prev.password ||
+        next.apiToken !== prev.apiToken
       ) {
         client.clearAuth();
         bb.log.info("Beszel connection settings updated; cleared cached token");
@@ -111,6 +118,10 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
       const email = current.email.trim();
       const password =
         typeof current.password === "string" ? current.password : "";
+      const apiToken =
+        typeof current.apiToken === "string"
+          ? normalizeBearerToken(current.apiToken)
+          : null;
       const publicUrl = normalizeHttpUrl(current.publicUrl);
       const refreshIntervalSeconds =
         Number.isInteger(current.refreshIntervalSeconds) &&
@@ -119,10 +130,12 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
           ? current.refreshIntervalSeconds
           : 15;
 
-      const credentials =
-        baseUrl !== null && email !== "" && password !== ""
-          ? { baseUrl, email, password }
-          : null;
+      const credentials: BeszelCredentials | null =
+        baseUrl !== null && apiToken !== null
+          ? { baseUrl, apiToken }
+          : baseUrl !== null && email !== "" && password !== ""
+            ? { baseUrl, email, password }
+            : null;
 
       return { credentials, publicUrl, refreshIntervalSeconds };
     }
@@ -195,7 +208,7 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
           throw new experimental_PluginRpcRefusal({
             code: "invalid",
             message:
-              "Beszel is not configured. Set Beszel Hub URL, email, and password in plugin settings.",
+              "Beszel is not configured. Set Beszel Hub URL and either an API token or email and password in plugin settings.",
           });
         }
 

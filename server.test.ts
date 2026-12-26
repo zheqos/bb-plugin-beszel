@@ -7,6 +7,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import {
   BeszelClient,
+  normalizeBearerToken,
   normalizeHttpUrl,
   parseJwtExpMs,
 } from "./lib/beszel-client.js";
@@ -53,6 +54,15 @@ describe("URL and JWT helpers", () => {
     const token = makeFakeJwt(1_800_000_000);
     expect(parseJwtExpMs(token)).toBe(1_800_000_000_000);
     expect(parseJwtExpMs("not-a-jwt")).toBeNull();
+  });
+
+  it("normalizes bearer API tokens and rejects empty or multiline values", () => {
+    expect(normalizeBearerToken("  eyJ.abc.def  ")).toBe("eyJ.abc.def");
+    expect(normalizeBearerToken("Bearer eyJ.abc.def")).toBe("eyJ.abc.def");
+    expect(normalizeBearerToken("bearer   eyJ.abc.def")).toBe("eyJ.abc.def");
+    expect(normalizeBearerToken("   ")).toBeNull();
+    expect(normalizeBearerToken("eyJ.abc\r\nX-Injected: 1")).toBeNull();
+    expect(normalizeBearerToken("token with spaces")).toBeNull();
   });
 });
 
@@ -283,6 +293,51 @@ describe("BeszelClient auth caching, 401 retry, and timeout handling", () => {
       expect(String(err)).not.toContain(secret);
     }
   });
+
+  it("supports static PocketBase API/impersonate tokens without password auth and never leaks the token", async () => {
+    const staticToken = makeFakeJwt(2_000_000_000);
+    let systemsCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("auth-with-password")) {
+        throw new Error("auth-with-password should not be called for apiToken auth");
+      }
+      if (url.includes("/api/collections/systems/records")) {
+        systemsCalls += 1;
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+          `Bearer ${staticToken}`,
+        );
+        if (systemsCalls === 2) {
+          return jsonResponse({ message: "Unauthorized" }, 401);
+        }
+        return jsonResponse({ items: [{ id: "sys1", name: "Host 1", status: "up" }] });
+      }
+      return jsonResponse({ items: [] });
+    });
+
+    const client = new BeszelClient({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const creds = {
+      baseUrl: "http://127.0.0.1:8090",
+      apiToken: `Bearer ${staticToken}`,
+    };
+
+    const items = await client.listCollection(creds, "systems", { perPage: "10" });
+    expect(items).toHaveLength(1);
+    expect(systemsCalls).toBe(1);
+
+    // On 401 with a static token, fail cleanly without retrying or leaking the token.
+    try {
+      await client.listCollection(creds, "systems", { perPage: "10" });
+      expect.unreachable("Expected 401 error");
+    } catch (err) {
+      expect(String(err)).toMatch(/api token was rejected or expired/i);
+      expect(String(err)).not.toContain(staticToken);
+    }
+    expect(systemsCalls).toBe(2);
+  });
 });
 
 describe("BB plugin integration & contract rules", () => {
@@ -362,6 +417,54 @@ describe("BB plugin integration & contract rules", () => {
       String(u).includes("auth-with-password"),
     ).length;
     expect(authCountAfter).toBe(authCountBefore + 1);
+
+    await harness.lifecycle.dispose();
+  });
+
+  it("supports token-only plugin configuration and prefers apiToken over email/password", async () => {
+    const staticToken = makeFakeJwt(2_000_000_000);
+    const seenAuthHeaders: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("auth-with-password")) {
+        return jsonResponse({ message: "Password auth disabled" }, 400);
+      }
+      const header = new Headers(init?.headers).get("authorization");
+      if (header) seenAuthHeaders.push(header);
+      return jsonResponse({ items: [] });
+    });
+
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "beszel",
+      settings: {
+        beszelUrl: "http://127.0.0.1:8090",
+        apiToken: staticToken,
+      },
+    });
+    const plugin = createBeszelPlugin({
+      clientOptions: { fetchImpl: fetchMock as unknown as typeof fetch },
+    });
+    await plugin(bb);
+
+    const overview = (await harness.behavior.callRpc("overview", null)) as {
+      configured: boolean;
+    };
+    expect(overview.configured).toBe(true);
+    expect(seenAuthHeaders.length).toBeGreaterThan(0);
+    expect(seenAuthHeaders.every((h) => h === `Bearer ${staticToken}`)).toBe(true);
+
+    // Even if email/password are also populated, apiToken takes precedence.
+    await harness.behavior.setSettings({
+      email: "bb-monitor@beszel.local",
+      password: "unused-when-token-is-set",
+    });
+    const overview2 = (await harness.behavior.callRpc("overview", null)) as {
+      configured: boolean;
+    };
+    expect(overview2.configured).toBe(true);
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes("auth-with-password")),
+    ).toBe(false);
 
     await harness.lifecycle.dispose();
   });

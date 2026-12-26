@@ -19,8 +19,9 @@ Displays Beszel Hub host telemetry in Cards or sortable Table views, SVG history
 | --- | --- | --- |
 | `beszelUrl` | No | Server-side URL reachable from the BB server (e.g. `http://127.0.0.1:8090` or `http://beszel:8090`). |
 | `publicUrl` | No | Browser-reachable URL opened by the **Open Beszel** button (e.g. `https://beszel.example.com`). |
-| `email` | No | Dedicated least-privilege `readonly` Beszel account email. |
+| `email` | No | Dedicated least-privilege `readonly` Beszel account email (used with `password` when `apiToken` is not set). |
 | `password` | Yes | Stored server-side in BB's `0600` plugin secrets store; never exposed to the frontend. |
+| `apiToken` | Yes | Optional PocketBase static Bearer / Impersonate token (for Beszel hubs using OIDC with `DISABLE_PASSWORD_AUTH=true`). Takes precedence over `email`/`password` when set; stored server-side as a secret. |
 | `refreshIntervalSeconds` | No | UI refresh cadence while visible (`5`–`300`, default `15`). |
 
 ## RPC Surface (`bb plugin rpc call beszel <method>`)

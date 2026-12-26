@@ -10,11 +10,20 @@ import {
   type RawBeszelSystemdService,
 } from "./transforms.js";
 
-export interface BeszelCredentials {
+export interface BeszelPasswordCredentials {
   baseUrl: string;
   email: string;
   password: string;
 }
+
+export interface BeszelTokenCredentials {
+  baseUrl: string;
+  apiToken: string;
+}
+
+export type BeszelCredentials =
+  | BeszelPasswordCredentials
+  | BeszelTokenCredentials;
 
 export interface BeszelClientOptions {
   fetchImpl?: typeof fetch;
@@ -67,6 +76,14 @@ export function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
+export function normalizeBearerToken(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^Bearer\s+/i, "").trim();
+  if (trimmed === "" || /[\s\r\n]/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 export function parseJwtExpMs(token: string): number | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
@@ -82,7 +99,7 @@ export function parseJwtExpMs(token: string): number | null {
   }
 }
 
-function hashCredentials(creds: BeszelCredentials): string {
+function hashCredentials(creds: BeszelPasswordCredentials): string {
   return createHash("sha256")
     .update(`${creds.baseUrl}\0${creds.email}\0${creds.password}`)
     .digest("hex");
@@ -177,6 +194,15 @@ export class BeszelClient {
     if (baseUrl === null) {
       throw new BeszelClientError("Invalid Beszel Hub URL", "config");
     }
+
+    if ("apiToken" in creds) {
+      const token = normalizeBearerToken(creds.apiToken);
+      if (token === null) {
+        throw new BeszelClientError("Invalid Beszel API token", "config");
+      }
+      return token;
+    }
+
     const credentialHash = hashCredentials({ ...creds, baseUrl });
     const nowMs = this.now();
 
@@ -302,13 +328,21 @@ export class BeszelClient {
       );
     };
 
+    const isStaticToken = "apiToken" in creds;
     let response = await attempt(false);
-    if (response.status === 401 || response.status === 403) {
-      // Transparently re-authenticate once on expired/revoked token.
+    if (!isStaticToken && (response.status === 401 || response.status === 403)) {
+      // Transparently re-authenticate once on expired/revoked session token.
       this.clearAuth();
       response = await attempt(true);
     }
 
+    if (response.status === 401 && isStaticToken) {
+      throw new BeszelClientError(
+        "Beszel API token was rejected or expired — check or regenerate the token in plugin settings.",
+        "auth",
+        response.status,
+      );
+    }
     if (response.status === 401 || response.status === 403) {
       throw new BeszelClientError(
         `Beszel denied read access to ${collection} (HTTP ${response.status}).`,

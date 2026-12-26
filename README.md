@@ -27,7 +27,7 @@ Native server monitoring dashboard for [BB](https://getbb.app) powered by your s
 - **Zero background load when closed**: No server-side background services, schedules, or polling timers; UI auto-refresh runs only while mounted and `document.visibilityState === "visible"`.
 - **On-demand host drill-down**: Interactive `1h` / `12h` / `24h` inline SVG charts for CPU, Memory, and TX/RX Network throughput with instant host switcher tabs.
 - **Docker & systemd inspection**: Container resource usage, health, and update badges alongside systemd service totals that surface failed units first with a filterable full service list.
-- **Server-side secret storage**: Your Beszel password is stored exclusively in BB's `0600` server-side secrets store and is never exposed to the browser.
+- **Server-side secret storage**: Your Beszel password or API token is stored exclusively in BB's `0600` server-side secrets store and is never exposed to the browser.
 - **Native BB theme support**: Built with BB semantic theme tokens for crisp dark and light mode rendering.
 
 ## Install
@@ -44,8 +44,8 @@ bb plugin install https://github.com/zheqos/bb-plugin-beszel
 2. In BB, open **Settings -> Plugins -> Beszel** (or run `bb plugin config beszel`) and configure:
    - **Beszel Hub URL** — Server-side URL reachable from your BB server (e.g. `http://127.0.0.1:8090` or `http://beszel:8090`).
    - **Public Beszel URL** *(optional)* — Browser-reachable URL opened by the **Open Beszel** header button (e.g. `https://beszel.example.com`).
-   - **Beszel account email** — Email of your Beszel account.
-   - **Beszel account password** — Stored server-side as a secret.
+   - **Beszel account email** & **password** — Credentials of your Beszel account (for standard password auth).
+   - **Beszel API token** *(optional — for OIDC / `DISABLE_PASSWORD_AUTH=true`)* — A long-lived PocketBase Impersonate JWT generated for your `readonly` user in PocketBase (`/_/` → Collections → `users` → select user → **Impersonate**). When set, the plugin sends it as a `Bearer` token and skips password login.
    - **Auto-refresh interval** — Refresh cadence in seconds while the tab is visible (`5`–`300`, default `15`).
 
 ## Update
