@@ -368,7 +368,9 @@ describe("BB plugin integration & contract rules", () => {
   });
 
   it("rejects malformed systemId inputs and invalid settings at the Zod boundary", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ token: makeFakeJwt(2_000_000_000), items: [] }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
+      jsonResponse({ token: makeFakeJwt(2_000_000_000), items: [] }),
+    );
     const { bb, harness } = createFakePluginHost({
       pluginId: "beszel",
       settings: {

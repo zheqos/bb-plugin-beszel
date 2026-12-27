@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { TimeRange } from "./contract.js";
+import type { TimeRange, UnavailableSource } from "./contract.js";
 import {
   rangeQuerySpec,
   type RawBeszelAlert,
@@ -35,6 +35,13 @@ interface CachedToken {
   token: string;
   expiresAtMs: number;
   credentialHash: string;
+}
+
+interface Login {
+  credentialHash: string;
+  controller: AbortController;
+  result: Promise<CachedToken>;
+  readers: number;
 }
 
 interface PocketBaseListResponse<T> {
@@ -109,13 +116,25 @@ function escapePocketBaseValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
 }
 
+// An unavailable collection must be distinguishable from a successful empty read.
+function optionalRead(
+  unavailable: UnavailableSource[],
+  source: UnavailableSource,
+  signal?: AbortSignal,
+) {
+  return (cause: unknown): never[] => {
+    if (signal?.aborted || !(cause instanceof BeszelClientError)) throw cause;
+    unavailable.push(source);
+    return [];
+  };
+}
+
 export class BeszelClient {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly now: () => number;
   private cached: CachedToken | null = null;
-  private inflightAuth: Promise<CachedToken> | null = null;
-  private inflightAuthKey: string | null = null;
+  private inflightAuth: Login | null = null;
   private activeControllers = new Set<AbortController>();
 
   constructor(options: BeszelClientOptions = {}) {
@@ -126,8 +145,8 @@ export class BeszelClient {
 
   clearAuth(): void {
     this.cached = null;
+    this.inflightAuth?.controller.abort();
     this.inflightAuth = null;
-    this.inflightAuthKey = null;
   }
 
   dispose(): void {
@@ -138,11 +157,12 @@ export class BeszelClient {
     this.activeControllers.clear();
   }
 
-  private async fetchWithTimeout(
+  private async fetchJson<T>(
     url: string,
     init: RequestInit,
+    invalidJsonMessage: string,
     externalSignal?: AbortSignal,
-  ): Promise<Response> {
+  ): Promise<{ status: number; ok: boolean; body: T | null }> {
     const controller = new AbortController();
     this.activeControllers.add(controller);
 
@@ -155,27 +175,44 @@ export class BeszelClient {
       externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
 
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+
     try {
-      return await this.fetchImpl(url, {
+      const response = await this.fetchImpl(url, {
         ...init,
         signal: controller.signal,
       });
+      const { status, ok } = response;
+      if (!ok) {
+        // A retry or refusal only needs the status. Release the response stream.
+        void response.body?.cancel().catch(() => {});
+        return { status, ok, body: null };
+      }
+
+      // Keep timeout, RPC cancellation and plugin disposal active through EOF.
+      try {
+        const body = (await response.json()) as T;
+        return { status, ok, body };
+      } catch (cause) {
+        if (controller.signal.aborted) throw cause;
+        throw new BeszelClientError(invalidJsonMessage, "http", status);
+      }
     } catch (cause) {
-      if (controller.signal.aborted && !externalSignal?.aborted) {
+      if (cause instanceof BeszelClientError) throw cause;
+      if (timedOut) {
         throw new BeszelClientError(
-          `Beszel Hub request timed out after ${Math.round(this.timeoutMs / 1000)}s`,
+          `Beszel Hub request timed out after ${this.timeoutMs / 1000}s`,
           "network",
         );
       }
-      const detail =
-        cause instanceof Error && cause.message
-          ? cause.message
-          : "network error";
-      throw new BeszelClientError(
-        `Could not reach Beszel Hub (${detail})`,
-        "network",
-      );
+      if (controller.signal.aborted) {
+        throw new BeszelClientError("Request aborted", "network");
+      }
+      throw new BeszelClientError("Could not reach Beszel Hub", "network");
     } finally {
       clearTimeout(timer);
       if (externalSignal) {
@@ -187,9 +224,8 @@ export class BeszelClient {
 
   private async authenticate(
     creds: BeszelCredentials,
-    forceRefresh: boolean,
     signal?: AbortSignal,
-  ): Promise<string> {
+  ): Promise<Pick<CachedToken, "token">> {
     const baseUrl = normalizeHttpUrl(creds.baseUrl);
     if (baseUrl === null) {
       throw new BeszelClientError("Invalid Beszel Hub URL", "config");
@@ -200,103 +236,118 @@ export class BeszelClient {
       if (token === null) {
         throw new BeszelClientError("Invalid Beszel API token", "config");
       }
-      return token;
+      return { token };
     }
 
     const credentialHash = hashCredentials({ ...creds, baseUrl });
     const nowMs = this.now();
 
     if (
-      !forceRefresh &&
       this.cached !== null &&
       this.cached.credentialHash === credentialHash &&
       this.cached.expiresAtMs - TOKEN_REFRESH_MARGIN_MS > nowMs
     ) {
-      return this.cached.token;
+      return this.cached;
     }
+
+    if (signal?.aborted) throw new BeszelClientError("Request aborted", "network");
+    let login = this.inflightAuth;
+    if (
+      !login ||
+      login.credentialHash !== credentialHash ||
+      login.controller.signal.aborted
+    ) {
+      const controller = new AbortController();
+      const result = this.login(
+        { ...creds, baseUrl },
+        credentialHash,
+        controller.signal,
+      )
+        .then((session) => {
+          if (this.inflightAuth?.controller === controller) this.cached = session;
+          return session;
+        })
+        .finally(() => {
+          if (this.inflightAuth?.controller === controller) this.inflightAuth = null;
+        });
+      login = { credentialHash, controller, result, readers: 0 };
+      this.inflightAuth = login;
+    }
+
+    // A cancelled panel should only release its own wait on the shared login.
+    login.readers++;
+    let onAbort: (() => void) | undefined;
+    try {
+      if (!signal) return await login.result;
+      const cancelled = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new BeszelClientError("Request aborted", "network"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return await Promise.race([login.result, cancelled]);
+    } finally {
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      login.readers--;
+      if (!login.readers && signal?.aborted) login.controller.abort();
+    }
+  }
+
+  private async login(
+    creds: BeszelPasswordCredentials,
+    credentialHash: string,
+    signal: AbortSignal,
+  ): Promise<CachedToken> {
+    const { baseUrl } = creds;
+    const response = await this.fetchJson<{ token?: unknown }>(
+      `${baseUrl}/api/collections/users/auth-with-password`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({
+          identity: creds.email,
+          password: creds.password,
+        }),
+      },
+      "Beszel returned an unreadable authentication response.",
+      signal,
+    );
 
     if (
-      !forceRefresh &&
-      this.inflightAuth !== null &&
-      this.inflightAuthKey === credentialHash
+      response.status === 400 ||
+      response.status === 401 ||
+      response.status === 403
     ) {
-      const resolved = await this.inflightAuth;
-      return resolved.token;
-    }
-
-    const loginPromise = (async (): Promise<CachedToken> => {
-      const response = await this.fetchWithTimeout(
-        `${baseUrl}/api/collections/users/auth-with-password`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json",
-          },
-          body: JSON.stringify({
-            identity: creds.email,
-            password: creds.password,
-          }),
-        },
-        signal,
+      throw new BeszelClientError(
+        "Beszel authentication failed — check email and password in plugin settings.",
+        "auth",
+        response.status,
       );
-
-      if (response.status === 400 || response.status === 401 || response.status === 403) {
-        throw new BeszelClientError(
-          "Beszel authentication failed — check email and password in plugin settings.",
-          "auth",
-          response.status,
-        );
-      }
-      if (!response.ok) {
-        throw new BeszelClientError(
-          `Beszel authentication failed (HTTP ${response.status}).`,
-          "http",
-          response.status,
-        );
-      }
-
-      let payload: { token?: unknown };
-      try {
-        payload = (await response.json()) as { token?: unknown };
-      } catch {
-        throw new BeszelClientError(
-          "Beszel returned an unreadable authentication response.",
-          "http",
-          response.status,
-        );
-      }
-
-      if (typeof payload.token !== "string" || payload.token.trim() === "") {
-        throw new BeszelClientError(
-          "Beszel authentication succeeded without a session token.",
-          "auth",
-          response.status,
-        );
-      }
-
-      const expMs = parseJwtExpMs(payload.token);
-      const next: CachedToken = {
-        token: payload.token,
-        expiresAtMs: expMs ?? this.now() + FALLBACK_TOKEN_TTL_MS,
-        credentialHash,
-      };
-      this.cached = next;
-      return next;
-    })();
-
-    this.inflightAuth = loginPromise;
-    this.inflightAuthKey = credentialHash;
-
-    try {
-      const resolved = await loginPromise;
-      return resolved.token;
-    } finally {
-      if (this.inflightAuth === loginPromise) {
-        this.inflightAuth = null;
-        this.inflightAuthKey = null;
-      }
     }
+    if (!response.ok) {
+      throw new BeszelClientError(
+        `Beszel authentication failed (HTTP ${response.status}).`,
+        "http",
+        response.status,
+      );
+    }
+
+    const payload = response.body;
+    if (typeof payload?.token !== "string" || payload.token.trim() === "") {
+      throw new BeszelClientError(
+        "Beszel authentication succeeded without a session token.",
+        "auth",
+        response.status,
+      );
+    }
+
+    const expMs = parseJwtExpMs(payload.token);
+    return {
+      token: payload.token,
+      expiresAtMs: expMs ?? this.now() + FALLBACK_TOKEN_TTL_MS,
+      credentialHash,
+    };
   }
 
   async listCollection<T>(
@@ -313,9 +364,8 @@ export class BeszelClient {
     const search = new URLSearchParams(params);
     const url = `${baseUrl}/api/collections/${encodeURIComponent(collection)}/records?${search.toString()}`;
 
-    const attempt = async (forceRefresh: boolean): Promise<Response> => {
-      const token = await this.authenticate(creds, forceRefresh, signal);
-      return this.fetchWithTimeout(
+    const attempt = (token: string) =>
+      this.fetchJson<PocketBaseListResponse<T>>(
         url,
         {
           method: "GET",
@@ -324,16 +374,19 @@ export class BeszelClient {
             authorization: `Bearer ${token}`,
           },
         },
+        `Beszel returned invalid JSON for ${collection}.`,
         signal,
       );
-    };
 
     const isStaticToken = "apiToken" in creds;
-    let response = await attempt(false);
+    const session = await this.authenticate(creds, signal);
+    let response = await attempt(session.token);
     if (!isStaticToken && (response.status === 401 || response.status === 403)) {
-      // Transparently re-authenticate once on expired/revoked session token.
-      this.clearAuth();
-      response = await attempt(true);
+      // Only evict the rejected session. Other reads may already be refreshing
+      // it or using a newer session, even when the token strings are identical.
+      if (this.cached === session) this.cached = null;
+      const refreshed = await this.authenticate(creds, signal);
+      response = await attempt(refreshed.token);
     }
 
     if (response.status === 401 && isStaticToken) {
@@ -358,18 +411,15 @@ export class BeszelClient {
       );
     }
 
-    let body: PocketBaseListResponse<T>;
-    try {
-      body = (await response.json()) as PocketBaseListResponse<T>;
-    } catch {
+    const items = response.body?.items;
+    if (!Array.isArray(items)) {
       throw new BeszelClientError(
-        `Beszel returned invalid JSON for ${collection}.`,
+        `Beszel returned an invalid list for ${collection}.`,
         "http",
         response.status,
       );
     }
-
-    return Array.isArray(body.items) ? body.items : [];
+    return items;
   }
 
   async fetchOverviewData(
@@ -380,10 +430,9 @@ export class BeszelClient {
     details: RawBeszelSystemDetail[];
     latestStats: RawBeszelSystemStat[];
     alerts: RawBeszelAlert[];
+    unavailable: UnavailableSource[];
   }> {
-    // Prime authentication once before fanning out parallel collection reads.
-    await this.authenticate(creds, false, signal);
-
+    const unavailable: UnavailableSource[] = [];
     const [systems, details, latestStats, alerts] = await Promise.all([
       this.listCollection<RawBeszelSystem>(
         creds,
@@ -414,7 +463,7 @@ export class BeszelClient {
           fields: "system,created,stats",
         },
         signal,
-      ).catch(() => [] as RawBeszelSystemStat[]),
+      ).catch(optionalRead(unavailable, "latestStats", signal)),
       this.listCollection<RawBeszelAlert>(
         creds,
         "alerts",
@@ -424,10 +473,10 @@ export class BeszelClient {
           fields: "id,name,system,value,min,triggered",
         },
         signal,
-      ).catch(() => [] as RawBeszelAlert[]),
+      ).catch(optionalRead(unavailable, "alerts", signal)),
     ]);
 
-    return { systems, details, latestStats, alerts };
+    return { systems, details, latestStats, alerts, unavailable };
   }
 
   async fetchSystemDetailData(
@@ -439,9 +488,9 @@ export class BeszelClient {
     stats: RawBeszelSystemStat[];
     containers: RawBeszelContainer[];
     services: RawBeszelSystemdService[];
+    unavailable: UnavailableSource[];
   }> {
-    await this.authenticate(creds, false, signal);
-
+    const unavailable: UnavailableSource[] = [];
     const safeId = escapePocketBaseValue(systemId);
     const { primaryType, sinceFilter } = rangeQuerySpec(range, this.now());
     const statsFilter = `(system='${safeId}' && type='${primaryType}' && created>='${sinceFilter}')`;
@@ -468,7 +517,7 @@ export class BeszelClient {
           fields: "id,system,name,image,status,ports,updatable,health,cpu,memory,net",
         },
         signal,
-      ).catch(() => [] as RawBeszelContainer[]),
+      ).catch(optionalRead(unavailable, "containers", signal)),
       this.listCollection<RawBeszelSystemdService>(
         creds,
         "systemd_services",
@@ -478,7 +527,7 @@ export class BeszelClient {
           fields: "id,system,name,state,sub,cpu,memory",
         },
         signal,
-      ).catch(() => [] as RawBeszelSystemdService[]),
+      ).catch(optionalRead(unavailable, "services", signal)),
     ]);
 
     let stats = primaryStats;
@@ -496,12 +545,12 @@ export class BeszelClient {
           fields: "system,type,created,stats",
         },
         signal,
-      ).catch(() => [] as RawBeszelSystemStat[]);
+      ).catch(optionalRead(unavailable, "history", signal));
       if (fallbackStats.length > stats.length) {
         stats = fallbackStats;
       }
     }
 
-    return { stats, containers, services };
+    return { stats, containers, services, unavailable };
   }
 }

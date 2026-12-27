@@ -190,6 +190,7 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
 
           return {
             configured: true,
+            unavailable: raw.unavailable,
             publicUrl,
             refreshIntervalSeconds,
             fetchedAt,
@@ -219,7 +220,7 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
             range,
             context.experimental_signal,
           );
-          return buildSystemDetailResponse({
+          const detail = buildSystemDetailResponse({
             systemId,
             range,
             fetchedAt: new Date().toISOString(),
@@ -227,6 +228,7 @@ export function createBeszelPlugin(options: BeszelPluginFactoryOptions = {}) {
             containers: raw.containers,
             services: raw.services,
           });
+          return { ...detail, unavailable: raw.unavailable };
         } catch (cause) {
           throw toSafeError(cause, `system_detail(${systemId})`);
         }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   useBbNavigate,
   useRpc,
@@ -7,11 +7,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
+import { systemIdFromSubPath } from "../lib/system-id.js";
 import type {
-  BeszelOverviewResponse,
-  BeszelSystemDetailResponse,
   BeszelSystemOverview,
   TimeRange,
+  UnavailableSource,
   rpcContract,
 } from "../lib/contract.js";
 import {
@@ -38,6 +38,7 @@ import {
   TableRowsIcon,
   ThermometerIcon,
 } from "./icons.js";
+import { useRefreshable } from "./useRefreshable.js";
 import { SystemDetailView } from "./SystemDetailView.js";
 
 type ViewMode = "cards" | "table";
@@ -56,6 +57,14 @@ interface SortState {
   key: SortKey;
   direction: SortDirection;
 }
+
+const sourceLabels: Record<UnavailableSource, string> = {
+  alerts: "alerts",
+  latestStats: "latest metrics",
+  containers: "Docker containers",
+  services: "systemd services",
+  history: "metric history",
+};
 
 const VIEW_MODE_STORAGE_KEY = "bb-plugin-beszel:view-mode";
 
@@ -835,15 +844,7 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
 
-  const selectedSystemId = useMemo(() => {
-    const trimmed = subPath.replace(/^\/+|\/+$/g, "");
-    if (trimmed === "") return null;
-    try {
-      return decodeURIComponent(trimmed.split("/")[0] ?? "");
-    } catch {
-      return trimmed.split("/")[0] ?? null;
-    }
-  }, [subPath]);
+  const selectedSystemId = useMemo(() => systemIdFromSubPath(subPath), [subPath]);
 
   const [viewMode, setViewMode] = useState<ViewMode>(readStoredViewMode);
   const [sort, setSort] = useState<SortState>({
@@ -851,25 +852,33 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
     direction: "asc",
   });
 
-  const [overview, setOverview] = useState<BeszelOverviewResponse | null>(null);
-  const [overviewLoading, setOverviewLoading] = useState(true);
-  const [overviewError, setOverviewError] = useState<string | null>(null);
-
   const [range, setRange] = useState<TimeRange>("1h");
-  const [detail, setDetail] = useState<BeszelSystemDetailResponse | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-
-  const overviewReqId = useRef(0);
-  const detailReqId = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const loadOverview = useCallback(() => rpc.call("overview", null), [rpc]);
+  const {
+    data: overview,
+    loading: overviewLoading,
+    error: overviewError,
+    refresh: fetchOverview,
+  } = useRefreshable(loadOverview);
+  const isConfigured = overview?.configured ?? true;
+  const selectedSystem = useMemo(
+    () => overview?.systems.find((system) => system.id === selectedSystemId) ?? null,
+    [overview, selectedSystemId],
+  );
+  // Open deep links in parallel with the first overview, then stop refreshing
+  // if the host no longer exists or the hub is unconfigured.
+  const detailId =
+    overview === null ? selectedSystemId : (selectedSystem?.id ?? null);
+  const loadDetail = useMemo(() => {
+    if (!isConfigured || !detailId) return null;
+    return () => rpc.call("system_detail", { systemId: detailId, range });
+  }, [rpc, detailId, range, isConfigured]);
+  const {
+    data: detail,
+    loading: detailLoading,
+    error: detailError,
+    refresh: fetchDetail,
+  } = useRefreshable(loadDetail);
 
   const handleChangeViewMode = useCallback((next: ViewMode) => {
     setViewMode(next);
@@ -891,72 +900,6 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
     });
   }, []);
 
-  const fetchOverview = useCallback(async () => {
-    const reqId = ++overviewReqId.current;
-    setOverviewLoading(true);
-    try {
-      const next = await rpc.call("overview", null);
-      if (!mountedRef.current || reqId !== overviewReqId.current) return;
-      setOverview(next);
-      setOverviewError(null);
-    } catch (cause) {
-      if (!mountedRef.current || reqId !== overviewReqId.current) return;
-      setOverviewError(
-        cause instanceof Error ? cause.message : String(cause),
-      );
-    } finally {
-      if (mountedRef.current && reqId === overviewReqId.current) {
-        setOverviewLoading(false);
-      }
-    }
-  }, [rpc]);
-
-  const fetchDetail = useCallback(
-    async (systemId: string, activeRange: TimeRange) => {
-      const reqId = ++detailReqId.current;
-      setDetailLoading(true);
-      try {
-        const next = await rpc.call("system_detail", {
-          systemId,
-          range: activeRange,
-        });
-        if (!mountedRef.current || reqId !== detailReqId.current) return;
-        setDetail(next);
-        setDetailError(null);
-      } catch (cause) {
-        if (!mountedRef.current || reqId !== detailReqId.current) return;
-        setDetailError(
-          cause instanceof Error ? cause.message : String(cause),
-        );
-      } finally {
-        if (mountedRef.current && reqId === detailReqId.current) {
-          setDetailLoading(false);
-        }
-      }
-    },
-    [rpc],
-  );
-
-  // Initial overview load on mount.
-  useEffect(() => {
-    void fetchOverview();
-  }, [fetchOverview]);
-
-  // On-demand detail load only when a host is selected (or range changes).
-  useEffect(() => {
-    if (selectedSystemId === null || overview?.configured === false) {
-      detailReqId.current += 1;
-      setDetail(null);
-      setDetailError(null);
-      setDetailLoading(false);
-      return;
-    }
-    setDetail((prev) =>
-      prev && prev.systemId === selectedSystemId ? prev : null,
-    );
-    void fetchDetail(selectedSystemId, range);
-  }, [selectedSystemId, range, overview?.configured, fetchDetail]);
-
   // Escape key returns from detail view to overview.
   useEffect(() => {
     if (selectedSystemId === null) return;
@@ -971,7 +914,11 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
   }, [selectedSystemId, navigate]);
 
   const refreshIntervalSeconds = overview?.refreshIntervalSeconds ?? 15;
-  const isConfigured = overview?.configured ?? true;
+
+  const handleManualRefresh = useCallback(() => {
+    void fetchOverview();
+    void fetchDetail();
+  }, [fetchOverview, fetchDetail]);
 
   // Visibility-aware auto-refresh: runs ONLY while mounted AND document is visible.
   useEffect(() => {
@@ -982,10 +929,7 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
 
     const tick = () => {
       if (document.visibilityState !== "visible") return;
-      void fetchOverview();
-      if (selectedSystemId !== null) {
-        void fetchDetail(selectedSystemId, range);
-      }
+      handleManualRefresh();
     };
 
     const startTimer = () => {
@@ -1017,28 +961,7 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
       stopTimer();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [
-    isConfigured,
-    refreshIntervalSeconds,
-    selectedSystemId,
-    range,
-    fetchOverview,
-    fetchDetail,
-  ]);
-
-  const selectedSystem = useMemo(() => {
-    if (selectedSystemId === null || overview === null) return null;
-    return (
-      overview.systems.find((item) => item.id === selectedSystemId) ?? null
-    );
-  }, [overview, selectedSystemId]);
-
-  const handleManualRefresh = () => {
-    void fetchOverview();
-    if (selectedSystemId !== null) {
-      void fetchDetail(selectedSystemId, range);
-    }
-  };
+  }, [isConfigured, refreshIntervalSeconds, handleManualRefresh]);
 
   const openSystem = (id: string) => {
     navigate.toPluginPanel("monitoring", { subPath: id });
@@ -1049,6 +972,10 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
   };
 
   const summary = overview?.summary;
+  const unavailable = [
+    ...(overview?.unavailable ?? []),
+    ...(detail?.unavailable ?? []),
+  ];
 
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
@@ -1235,6 +1162,19 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
           </div>
         ) : null}
 
+        {unavailable.length > 0 && (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-xl border border-border p-3 text-sm"
+          >
+            <Icon name="AlertTriangle" className="size-4 shrink-0" />
+            <span>
+              Data unavailable:{" "}
+              {unavailable.map((source) => sourceLabels[source]).join(", ")}.
+            </span>
+          </div>
+        )}
+
         {/* Triggered alerts callout (when present) */}
         {overview !== null &&
         overview.configured &&
@@ -1304,6 +1244,7 @@ export function BeszelDashboard({ subPath }: PluginNavPanelProps) {
           </div>
         ) : selectedSystem !== null && overview !== null ? (
           <SystemDetailView
+            key={selectedSystem.id}
             system={selectedSystem}
             allSystems={overview.systems}
             range={range}

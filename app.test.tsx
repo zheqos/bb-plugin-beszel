@@ -523,4 +523,134 @@ describe("Beszel plugin frontend", () => {
     });
     expect(calls).toBe(3);
   });
+
+  it("requests a selected host exactly once when opened directly", async () => {
+    const app = await loadPluginApp(() => import("./app.js"));
+    const slot = renderSlot(
+      { ...app.navPanels[0]!, component: BeszelDashboard },
+      { subPath: "sys_eu_app_01" },
+      {
+        rpc: { overview: () => SAMPLE_OVERVIEW, system_detail: () => SAMPLE_DETAIL },
+      },
+    );
+    try {
+      await slot.findByText("caddy");
+      expect(
+        slot.inspection.rpcCalls.filter((c) => c.method === "system_detail"),
+      ).toHaveLength(1);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("accepts slow refreshes even when the polling interval is shorter than the request", async () => {
+    const app = await loadPluginApp(() => import("./app.js"));
+    vi.useFakeTimers();
+    let reads = 0;
+    const slot = renderSlot(
+      { ...app.navPanels[0]!, component: BeszelDashboard },
+      { subPath: "" },
+      {
+        rpc: {
+          overview: async () => {
+            const n = ++reads;
+            if (n > 1) await new Promise((resolve) => setTimeout(resolve, 6000));
+            return {
+              ...SAMPLE_OVERVIEW,
+              refreshIntervalSeconds: 5,
+              systems: [{ ...SAMPLE_OVERVIEW.systems[0]!, name: "reading-" + n }],
+            };
+          },
+        },
+      },
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(slot.getByText("reading-1")).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_100);
+      });
+      expect(reads).toBe(2);
+      expect(slot.getByText("reading-2")).toBeTruthy();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("never displays old charts under a new range when the new query fails", async () => {
+    const app = await loadPluginApp(() => import("./app.js"));
+    const slot = renderSlot(
+      { ...app.navPanels[0]!, component: BeszelDashboard },
+      { subPath: "sys_eu_app_01" },
+      {
+        rpc: {
+          overview: () => SAMPLE_OVERVIEW,
+          system_detail: (input) => {
+            if ((input as { range: string }).range === "12h")
+              throw new Error("History unavailable");
+            return SAMPLE_DETAIL;
+          },
+        },
+      },
+    );
+    try {
+      await slot.findByLabelText("CPU usage history chart");
+      fireEvent.click(slot.getByRole("button", { name: "12h" }));
+      await slot.findByText(/History unavailable/);
+      expect(Boolean(slot.queryByLabelText("CPU usage history chart"))).toBe(false);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("shows missing sources without hiding the available charts", async () => {
+    const app = await loadPluginApp(() => import("./app.js"));
+    const slot = renderSlot(
+      { ...app.navPanels[0]!, component: BeszelDashboard },
+      { subPath: "sys_eu_app_01" },
+      {
+        rpc: {
+          overview: () => ({ ...SAMPLE_OVERVIEW, unavailable: ["alerts"] }),
+          system_detail: () => ({
+            ...SAMPLE_DETAIL,
+            services: [],
+            unavailable: ["services"],
+          }),
+        },
+      },
+    );
+    try {
+      await slot.findByText("Data unavailable: alerts, systemd services.");
+      expect(slot.getByLabelText("CPU usage history chart")).toBeTruthy();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("does not request details for a malformed link, even after refresh", async () => {
+    const app = await loadPluginApp(() => import("./app.js"));
+    const slot = renderSlot(
+      { ...app.navPanels[0]!, component: BeszelDashboard },
+      { subPath: "/bad%ZZ/" },
+      {
+        rpc: { overview: () => SAMPLE_OVERVIEW, system_detail: () => SAMPLE_DETAIL },
+      },
+    );
+    try {
+      await slot.findByText("eu-app-01");
+      await act(async () => {
+        fireEvent.click(
+          slot.getByRole("button", { name: "Refresh Beszel overview" }),
+        );
+      });
+      expect(slot.inspection.rpcCalls.map((c) => c.method)).toEqual([
+        "overview",
+        "overview",
+      ]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
 });

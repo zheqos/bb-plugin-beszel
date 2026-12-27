@@ -1,5 +1,6 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { SYSTEM_ID_PATTERN } from "./system-id.js";
 
 export const timeRangeSchema = z.enum(["1h", "12h", "24h"]);
 export type TimeRange = z.infer<typeof timeRangeSchema>;
@@ -7,7 +8,7 @@ export type TimeRange = z.infer<typeof timeRangeSchema>;
 export const systemIdSchema = z
   .string()
   .trim()
-  .regex(/^[a-zA-Z0-9_-]{4,64}$/, "Invalid Beszel system id");
+  .regex(SYSTEM_ID_PATTERN, "Invalid Beszel system id");
 
 export const systemStatusSchema = z.enum(["up", "down", "paused", "pending"]);
 export type SystemStatus = z.infer<typeof systemStatusSchema>;
@@ -72,11 +73,17 @@ export const overviewSummarySchema = z.object({
 });
 export type BeszelOverviewSummary = z.infer<typeof overviewSummarySchema>;
 
+const unavailableSourceSchema = z.enum([
+  "alerts", "latestStats", "containers", "services", "history",
+]);
+export type UnavailableSource = z.infer<typeof unavailableSourceSchema>;
+
 export const overviewResponseSchema = z.object({
   configured: z.boolean(),
   publicUrl: z.string().nullable(),
   refreshIntervalSeconds: z.number().int().min(5).max(300),
   fetchedAt: z.string(),
+  unavailable: z.array(unavailableSourceSchema).optional(),
   summary: overviewSummarySchema,
   systems: z.array(systemOverviewSchema),
   alerts: z.array(activeAlertSchema),
@@ -150,6 +157,7 @@ export const systemDetailResponseSchema = z.object({
   systemId: z.string(),
   range: timeRangeSchema,
   fetchedAt: z.string(),
+  unavailable: z.array(unavailableSourceSchema).optional(),
   points: z.array(statPointSchema),
   containers: z.array(containerItemSchema),
   services: z.array(systemdServiceSchema),
