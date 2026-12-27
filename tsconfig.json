@@ -27,7 +27,6 @@
     "*.test.tsx",
     "components",
     "lib",
-    "hooks",
     "ui"
   ]
 }
