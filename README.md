@@ -63,6 +63,10 @@ npm test
 npm run build
 ```
 
+Run `bash scripts/check-plugin.sh` to check the latest commit, or pass a trusted tag or commit as the first argument. The script uses two temporary copies, so uncommitted edits are excluded. It requires Git, Bash, Node.js, npm and the BB CLI.
+
+GitHub Actions runs the same checks on pull requests and pushes to `main` using Node.js 22 and BB 0.52.0. It builds with only the dependencies available during a Git install, runs the SDK and TypeScript checks and tests, and compares the two builds, including the dynamically loaded modules. Tests use fixtures and a local HTTP server. No Beszel account or Hub is required.
+
 ## Feedback
 
 Found a bug or have a feature request? [Open an issue](https://github.com/zheqos/bb-plugin-beszel/issues).
